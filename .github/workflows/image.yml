@@ -1,0 +1,89 @@
+# Build the hp5370d .deb and a ready-to-flash BeagleBone Black image (see build/build.sh).
+# Runs on pushes to the modern-debian branch only, or by hand from the Actions tab.
+name: image
+
+on:
+  push:
+    branches: [modern-debian]
+  workflow_dispatch:
+    inputs:
+      base_image:
+        description: "Official BeagleBoard.org AM335x .img.xz URL (blank = DEFAULT_IMAGE in build/build.sh)"
+        required: false
+        default: ""
+      flasher:
+        description: "Make an eMMC flasher image"
+        type: boolean
+        default: false
+
+# one build at a time per branch; a newer push cancels an older run
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: github.ref == 'refs/heads/modern-debian'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick base image
+        id: base
+        env:
+          INPUT_URL: ${{ inputs.base_image }}
+        run: |
+          url="$INPUT_URL"
+          [ -n "$url" ] || url=$(sed -n 's/^DEFAULT_IMAGE=//p' build/build.sh)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "file=$(basename "$url")" >> "$GITHUB_OUTPUT"
+          echo "key=base-$(echo -n "$url" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "base image: $url"
+
+      - name: Cache base image
+        uses: actions/cache@v4
+        with:
+          path: base-image
+          key: ${{ steps.base.outputs.key }}
+
+      - name: Download base image
+        env:
+          URL: ${{ steps.base.outputs.url }}
+          FILE: ${{ steps.base.outputs.file }}
+        run: |
+          mkdir -p base-image
+          cd base-image
+          [ -f "$FILE" ] || curl -fL --retry 3 -o "$FILE" "$URL"
+          [ -f "$FILE.sha256sum" ] || curl -fL --retry 3 -o "$FILE.sha256sum" "$URL.sha256sum"
+          ls -l
+
+      - name: Build package
+        run: build/build.sh deb
+
+      - name: Emulator tests
+        run: build/build.sh check
+
+      - name: Build image
+        env:
+          FILE: ${{ steps.base.outputs.file }}
+          FLASHER: ${{ inputs.flasher && '--flasher' || '' }}
+        run: build/build.sh image $FLASHER "base-image/$FILE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hp5370d-deb
+          path: out/*.deb
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hp5370-image
+          path: |
+            out/*.img.xz
+            out/*.img.xz.sha256
+          compression-level: 0
+          if-no-files-found: error
