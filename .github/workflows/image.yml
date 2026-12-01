@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Pick base image
         id: base
@@ -45,7 +45,7 @@ jobs:
           echo "base image: $url"
 
       - name: Cache base image
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: base-image
           key: ${{ steps.base.outputs.key }}
@@ -73,13 +73,13 @@ jobs:
           FLASHER: ${{ inputs.flasher && '--flasher' || '' }}
         run: build/build.sh image $FLASHER "base-image/$FILE"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hp5370d-deb
           path: out/*.deb
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hp5370-image
           path: |
