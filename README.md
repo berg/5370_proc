@@ -8,6 +8,70 @@ Version 3.x of the project uses an inexpensive BeagleBone Black (BBB) single-boa
 **Important note (2017)**: The most recently manufactured Beagles ship with Debian 8 distributions that are incompatible with the 5370 software. The software installation instructions below will describe a procedure to re-flash the memory of the Beagle with a compatible version of Debian 7 together with the 5370 software.
 
 
+### Running on current BeagleBoard.org Debian images (2026 update)
+
+The software has been ported to current BeagleBoard.org Debian 13 ("Trixie") images for the AM335x
+(the "base" images with either the 6.18 or 5.10-ti kernel). This update is **not yet tested on real hardware**.
+The older Angstrom and Debian 7 images still install the same way they always did.
+
+What changed, and why the old software stopped working after Debian 7:
+
+* **Pin setup.** The 3.8 kernel let a program load device tree overlays while running (the `bone_capemgr` "slots" file),
+  and the old overlay needed the `bone-pinmux-helper` driver. Neither exists any more.
+  `unix_env/BB-HP5370-00A0.dts` is a new overlay that U-Boot applies at boot, listed in `/boot/uEnv.txt`.
+  It also builds correctly for both kernel families, which use different pin-entry formats.
+* **Conflicting default capes.** Debian 8 images loaded an SPI overlay by default that took four of the 5370 bus pins.
+  Current images don't. `make install` also turns off cape-universal if it is enabled.
+* **PRU.** The app talks to the PRU through `uio_pruss`, which current images still enable by default
+  (`uboot_overlay_pru=AM335X-PRU-UIO-00A0.dtbo`). The PRU library no longer fails when the kernel's memory map
+  layout differs from the old 3.8 kernel's.
+* **Compiler/build.** gcc 14 needed `-fcommon` and one function declaration fix; the build was rewritten (below).
+* **timer4 clock source** (the 5370 bus clock) is now set explicitly instead of relying on the reset default.
+
+* **Networking.** Setting a static IP from the front panel now writes a runtime systemd-networkd file
+  (`/run/systemd/network/00-hp5370-eth0.network`, rebuilt from the app's own config at every boot) instead of
+  running `ifconfig`/`route` through a shell; DHCP mode removes it again. The IP shown on the display is read
+  directly from the kernel.
+
+#### Three ways to install (all need a BeagleBone Black; rev C has the 4 GB eMMC the images expect)
+
+**1. Flash a ready-made image** (easiest; nothing to do on the Beagle):
+
+    build/build.sh image            # -> out/am335x-debian-13...-hp5370-3.6-1.img.xz
+
+Write it to a micro-SD card (balenaEtcher, `bmaptool`, or `xzcat ... | dd`), boot the Beagle from it
+(hold the S2 button at power-up if an old U-Boot is in eMMC). `build/build.sh image --flasher` makes a card that
+copies itself onto the eMMC on first boot. The image is the official BeagleBoard.org Debian 13 image (checksum
+verified) with the package below installed, the overlay added to `/boot/uEnv.txt` and the service enabled.
+
+**2. Install the package on an existing Debian 13 Beagle:**
+
+    build/build.sh deb              # on a PC -> out/hp5370d_3.6-1_armhf.deb
+    scp out/hp5370d_3.6-1_armhf.deb debian@beaglebone.local:
+    ssh debian@beaglebone.local sudo apt install ./hp5370d_3.6-1_armhf.deb
+    ssh debian@beaglebone.local sudo reboot     # first time only, to load the overlay
+
+Upgrading later is the same `apt install` with a newer package. `apt remove hp5370d` disables the service.
+
+**3. Build on the Beagle from source:**
+
+    cd 5370_proc/firmware/5370
+    make && sudo make install && sudo reboot
+
+`build/build.sh` needs Docker or Podman on the PC and nothing else (it builds in a Debian 13 container with
+the armhf cross compiler). `build/build.sh check` builds natively in the container and runs the emulator tests.
+Default login on current images is `debian` / `temppwd` (root password logins are disabled).
+
+After booting, `systemctl status hp5370d` and `journalctl -u hp5370d` show whether it started. If the pins aren't
+set up correctly the app stops and says so, rather than driving the 5370 bus.
+
+#### Building
+
+`firmware/5370/Makefile` builds into `build/<target>/` (e.g. `build/arm-linux-gnueabihf/`), cross-compiles with
+`make CROSS_COMPILE=arm-linux-gnueabihf-`, tracks header dependencies, and installs with `PREFIX`/`DESTDIR`
+(`make help` lists everything). `firmware/5370/emu/` is a hardware emulator that runs the unmodified app on a PC
+with the original HP ROM (see its README).
+
 ### Quick Start
 
 The file [READ_MORE.md](http://github.com/jks-prv/5370_proc/blob/master/READ_MORE.md) elaborates on the information given here.

@@ -1,257 +1,227 @@
 #
-# Makefile for 5370 processor board project
+# HP 5370 processor replacement board (v3, BeagleBone Black) -- hp5370d
 #
-
+# Builds natively on the Beagle, or cross-compiles on a PC:
+#     make                                      # on the Beagle
+#     make CROSS_COMPILE=arm-linux-gnueabihf-   # on a PC (or build in a container: see ../../build/)
+#     sudo make install                         # on the Beagle: install, set up overlay + uEnv.txt, enable service
+#     make help                                 # everything else
 #
-# This Makefile can be run on both a build machine (I use a MacBook Pro) and the
-# BeagleBone Black target (Angstrom or Debian release).
-# Which machine you're on is figured out by this:
-#
-#	DEBIAN_ANGSTROM_DEVSYS = $(shell grep -q -s Debian /etc/dogtag; echo $$?)
-#	DEBIAN = 0
-#	ANGSTROM = 1
-#	DEVSYS = 2
-#	ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEBIAN))
-#		...
-#	ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEVSYS))
-#		...
-#
-# The '/etc/dogtag' file is present on the Beagle and not on the dev machine.
-# Grep returns 0 if "Debian" is found in /etc/dogtag, 1 if it isn't and 2 if /etc/dogtag doesn't exist.
-# This same mechanism is used in the wrapper shell script because device tree files need to be
-# loaded only on the Beagle.
-#
+# Outputs go to build/. Nothing depends on which machine runs make, except "install".
+# (Note: no trailing comments on variable lines below; make would keep the spaces before the '#'.)
 
-VERSION_MAJ = 3
-VERSION_MIN = 5
+VERSION_MAJ := 3
+VERSION_MIN := 6
+VERSION := $(VERSION_MAJ).$(VERSION_MIN)
 
-#INSTRUMENT = HP5370A
-INSTRUMENT = HP5370B
-#INSTRUMENT = HP5359A
+# HP5370A, HP5370B or HP5359A (selects the ROM image)
+INSTRUMENT ?= HP5370B
 
-# Chip & board & setup used for compilation
-#SETUP = SETUP_SAM7X_EVAL_KIT
-#SETUP = SETUP_TIME_NUTS_PCB_V1
-#SETUP = SETUP_TIME_NUTS_PCB_V2
-SETUP = SETUP_TIME_NUTS_PCB_V3
+# ---- toolchain -------------------------------------------------------------------------------
 
-ifeq ($(SETUP), SETUP_SAM7X_EVAL_KIT)
-ARCH = sam7x
-ARCH_INCLUDE = \"sam7x.h\"
-CHIP = at91sam7x256
-CHIP_INCLUDE = \"AT91SAM7X256.h\"
-BOARD = at91sam7x-ek
-PHY = PHY_DM9161A
-PCB_NAME = \"AT91SAM7X-EK\"
-endif
+CROSS_COMPILE ?=
+CC := $(CROSS_COMPILE)gcc
+# compiler for the PRU assembler, which runs on the build machine
+HOSTCC ?= cc
+CPP ?= cpp
+DTC ?= dtc
+PERL ?= perl
 
-ifeq ($(SETUP), SETUP_TIME_NUTS_PCB_V1)
-ARCH = sam7x
-ARCH_INCLUDE = \"sam7x.h\"
-CHIP = at91sam7x512
-CHIP_INCLUDE = \"AT91SAM7X512.h\"
-BOARD = at91sam7x-ek
-PHY = PHY_DM9161
-PCB_NAME = \"TIME-NUTS_PCB\"
-endif
+CFLAGS ?= -O3
+DEBUG_CFLAGS ?= -O0 -g
+CPPFLAGS += -MMD -MP
+LDLIBS += -lpthread
 
-ifeq ($(SETUP), SETUP_TIME_NUTS_PCB_V2)
-ARCH = stm32f4
-ARCH_INCLUDE = \"stm32f4.h\"
-CHIP = stm32f407
-CHIP_INCLUDE = \"stm32f407.h\"
-BOARD = fixme_new_board
-PHY = fixme_new_phy
-PCB_NAME = \"TIME-NUTS_PCB\"
-endif
+# ---- install locations ---------------------------------------------------------------------------
 
-ifeq ($(SETUP), SETUP_TIME_NUTS_PCB_V3)
-ARCH = sitara
-ARCH_INCLUDE = \"sitara.h\"
-CHIP = AM3359
-CHIP_INCLUDE = \"AM3359.h\"
-PCB_NAME = \"TIME-NUTS_PCB\"
-endif
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+# PRU firmware, overlays, setup scripts
+LIBDIR ?= $(PREFIX)/lib/hp5370d
+# packages use /usr/lib/systemd/system
+UNITDIR ?= /etc/systemd/system
+# where hp5370d keeps .5370.config and key profiles
+ROOT_DIR ?= /root
+# DIST_DEBIAN or DIST_ANGSTROM: how the front-panel "halt" behaves
+DIST ?= DIST_DEBIAN
+DESTDIR ?=
 
-DEBIAN_ANGSTROM_DEVSYS = $(shell grep -q -s Debian /etc/dogtag; echo $$?)
-DEBIAN = 0
-ANGSTROM = 1
-DEVSYS = 2
+# ---- sources -------------------------------------------------------------------------------------
 
-OBJ_DIR = obj
-OBJ_DIR_O3 = $(OBJ_DIR)_O3
-DIRS = . 5370 6800 arch arch/$(ARCH) pru support user web $(wildcard pkgs/*)
-VPATH = $(DIRS)
-I = $(addprefix -I,$(DIRS))
-H = $(wildcard $(addsuffix /*.h,$(DIRS)))
-H += 6800/6800.debug.h
-C = $(wildcard $(addsuffix /*.c,$(DIRS)))
-CFILES = $(subst web/$(EDATA),,$(C)) web/$(EDATA)
+# one build directory per target (e.g. build/arm-linux-gnueabihf), so native and cross builds never mix
+TARGET := $(shell $(CC) -dumpmachine)
+B := build/$(TARGET)
+SRCDIRS := . 5370 6800 arch arch/sitara pru support user web pkgs/mongoose
+SRCS := $(filter-out web/embedded_data.c,$(wildcard $(addsuffix /*.c,$(SRCDIRS))))
+INCLUDES := $(addprefix -I,$(SRCDIRS))
 
-EDATA = embedded_data.c
-BINS = hd.bin h.bin bc
+DEFS := -D$(INSTRUMENT) -DSETUP_TIME_NUTS_PCB_V3 -DARCH_INCLUDE=\"sitara.h\" -DAM3359 \
+	-DCHIP_INCLUDE=\"AM3359.h\" -DPCB_NAME=\"TIME-NUTS_PCB\" \
+	-DFIRMWARE_VER_MAJ=$(VERSION_MAJ) -DFIRMWARE_VER_MIN=$(VERSION_MIN) \
+	-DROOT_DIR=\"$(ROOT_DIR)\" -D$(DIST) \
+	-DPRU_FIRMWARE=\"$(LIBDIR)/pru_realtime.bin\" -DPRU_FIRMWARE_DEV=\"$(B)/pru_realtime.bin\"
+# -fcommon: several headers define (rather than declare) globals; gcc >= 10 defaults to -fno-common
+APP_CFLAGS := -fcommon $(INCLUDES) $(DEFS)
 
-#ALL_DEPS = pru/pru_realtime.bin
-SRC_DEPS = Makefile pru/pru_realtime.bin $(EDATA)
-BIN_DEPS =
+REL_OBJS := $(patsubst %.c,$(B)/obj/release/%.o,$(SRCS)) $(B)/obj/release/web/embedded_data.o
+DBG_OBJS := $(patsubst %.c,$(B)/obj/debug/%.o,$(SRCS)) $(B)/obj/debug/web/embedded_data.o
 
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEVSYS))
-	LINUX_DIST = DIST_DEVSYS
-	ROOT_DIR = \".\"
-endif
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEBIAN))
-	LINUX_DIST = DIST_DEBIAN
-	ROOT_DIR = \"/root\"
-endif
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(ANGSTROM))
-	LINUX_DIST = DIST_ANGSTROM
-	ROOT_DIR = \"/home/root\"
-endif
+OVERLAY := BB-HP5370-00A0
+DTBOS := $(B)/$(OVERLAY)-cells1.dtbo $(B)/$(OVERLAY)-cells2.dtbo
+GENERATED := $(B)/hp5370d.service $(B)/hp5370-setup
 
-LIBS = -L/usr/local/lib -lpthread
-SIM_FLAGS = -D$(INSTRUMENT) -D$(SETUP) -DARCH_INCLUDE=$(ARCH_INCLUDE) -D$(CHIP) -DCHIP_INCLUDE=$(CHIP_INCLUDE) -DPCB_NAME=$(PCB_NAME)
-VERSION = -DFIRMWARE_VER_MAJ=$(VERSION_MAJ) -DFIRMWARE_VER_MIN=$(VERSION_MIN)
-FLAGS = -Wno-int-to-void-pointer-cast $(I) -I/usr/local/include $(SIM_FLAGS) $(VERSION) -DROOT_DIR=$(ROOT_DIR) -D$(LINUX_DIST)
-CSRC = $(notdir $(CFILES))
-OBJECTS = $(CSRC:%.c=$(OBJ_DIR)/%.o)
-O3_OBJECTS = $(CSRC:%.c=$(OBJ_DIR_O3)/%.o)
+# ---- main targets --------------------------------------------------------------------------------
 
-all: hd.bin h.bin
-h: h.bin
-hd: hd.bin
+.PHONY: all debug overlays help
+all: $(B)/hp5370d $(B)/pru_realtime.bin $(DTBOS) $(GENERATED)
+debug: $(B)/hp5370d-debug $(B)/pru_realtime.bin
 
-# interpreter with debugging enabled
-hd.bin:	$(OBJ_DIR) $(OBJECTS) $(BIN_DEPS)
-	cc -g $(OBJECTS) $(LIBS) -o $@
+$(B)/hp5370d: $(REL_OBJS)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-# full -O3 optimization
-h.bin:	$(OBJ_DIR_O3) $(O3_OBJECTS) $(BIN_DEPS)
-	cc -O3 $(O3_OBJECTS) $(LIBS) -o $@
+# interpreter with debugging and instruction tracing enabled
+$(B)/hp5370d-debug: $(DBG_OBJS)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(OBJ_DIR)/%.o: %.c $(H) $(SRC_DEPS)
-	cc -g -DDEBUG -DINSN_TRACE $(FLAGS) -c -o $@ $<
+$(B)/obj/release/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(APP_CFLAGS) -c -o $@ $<
 
-$(OBJ_DIR_O3)/%.o: %.c $(H) $(SRC_DEPS)
-	cc -O3 $(FLAGS) -c -o $@ $<
+$(B)/obj/debug/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(DEBUG_CFLAGS) -DDEBUG -DINSN_TRACE $(APP_CFLAGS) -c -o $@ $<
 
-$(OBJ_DIR):
-	@mkdir -p $(OBJ_DIR)
+$(B)/obj/%/web/embedded_data.o: $(B)/web/embedded_data.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(APP_CFLAGS) -c -o $@ $<
 
-$(OBJ_DIR_O3):
-	@mkdir -p $(OBJ_DIR_O3)
+# web UI files compiled into the binary
+$(B)/web/embedded_data.c: web/5370.html web/5370.js web/mkdata.pl
+	@mkdir -p $(dir $@)
+	cd web && $(PERL) mkdata.pl 5370.html 5370.js > $(abspath $@)
 
-PASM_SOURCE = $(wildcard pru/pasm/*.c)
-PASM_INCLUDES = $(wildcard pru/pasm/*.h)
-pas: $(PASM_INCLUDES) $(PASM_SOURCE) Makefile
-	cc -Wall -D_UNIX_ -I./pru/pasm $(PASM_SOURCE) -o pas
+# PRU firmware, assembled by the bundled TI assembler built for the build machine
+$(B)/host/pasm: $(wildcard pru/pasm/*.c pru/pasm/*.h)
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -O2 -D_UNIX_ -Ipru/pasm $(filter %.c,$^) -o $@
 
-pru/pru_realtime.bin: pas pru/pru_realtime.p pru/pru_realtime.h pru/pru_realtime.hp
-	(cd pru; ../pas -V3 -b -L -l -D_PASM_ -D$(SETUP) pru_realtime.p)
+$(B)/pru_realtime.bin: pru/pru_realtime.p pru/pru_realtime.h pru/pru_realtime.hp arch/sitara/bus.h \
+		arch/sitara/sitara.h 5370/5370_regs.h $(B)/host/pasm
+	cd pru && $(abspath $(B)/host/pasm) -V3 -b -L -l -D_PASM_ -DSETUP_TIME_NUTS_PCB_V3 pru_realtime.p \
+		$(abspath $(B)/pru_realtime) > /dev/null
 
-WEB = 5370.html 5370.js
-web/$(EDATA): $(addprefix web/,$(WEB))
-	(cd web; perl mkdata.pl $(WEB) >$(EDATA))
+# pinmux overlay in both device tree pin formats: 5.10-ti kernels (#pinctrl-cells = 1), 6.x (= 2)
+overlays: $(DTBOS)
+$(B)/$(OVERLAY)-cells%.dtbo: unix_env/$(OVERLAY).dts unix_env/mk-overlay.sh
+	@mkdir -p $(B)
+	CPP="$(CPP)" DTC="$(DTC)" sh unix_env/mk-overlay.sh $< $@ $*
 
-debug:
-	@echo DEBIAN_ANGSTROM_DEVSYS = $(DEBIAN_ANGSTROM_DEVSYS)
-	@echo SRC_DEPS: $(SRC_DEPS)
-	@echo BIN_DEPS: $(BIN_DEPS)
-	@echo ALL_DEPS: $(ALL_DEPS)
-	@echo WEB: $(WEB)
-	@echo VPATH: $(VPATH)
-	@echo H: $(H)
-	@echo C: $(C)
-	@echo OBJECTS: $(OBJECTS)
+$(B)/hp5370d.service: unix_env/hp5370d.service.in
+	@mkdir -p $(B)
+	sed 's#@BINDIR@#$(BINDIR)#g' $< > $@
 
-DEV = 5370
-CAPE = cape-bone-$(DEV)-00A0
-PRU  = cape-bone-$(DEV)-P-00A0
-TEST = cape-bone-test-00A0
+$(B)/hp5370-setup: unix_env/hp5370-setup.sh.in
+	@mkdir -p $(B)
+	sed 's#@LIBDIR@#$(LIBDIR)#g; s#@UNITDIR@#$(UNITDIR)#g' $< > $@
+	chmod +x $@
 
-install: hd.bin h.bin
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEVSYS))
-	@echo only run \'make install\' on target
+# example client for HP-IB-over-TCP binary transfers (runs on a PC)
+$(B)/hpib-client: 5370/hpib_client.c support/misc.c support/net.c
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) -DCLIENT_SIDE $(APP_CFLAGS) $^ $(LDLIBS) -o $@
+
+-include $(REL_OBJS:.o=.d) $(DBG_OBJS:.o=.d)
+
+# ---- install -------------------------------------------------------------------------------------
+
+# 3.8-kernel images (Angstrom, Debian 7) load overlays at runtime through bone_capemgr;
+# everything newer has U-Boot load them from /boot/uEnv.txt.
+LEGACY_CAPEMGR := $(wildcard /sys/devices/bone_capemgr.*)
+
+.PHONY: install install-files setup uninstall
+# files only; DESTDIR-friendly, changes nothing on the running system (used for packaging)
+install-files: all
+	install -D -m 0755 $(B)/hp5370d $(DESTDIR)$(BINDIR)/hp5370d
+	install -D -m 0644 $(B)/pru_realtime.bin $(DESTDIR)$(LIBDIR)/pru_realtime.bin
+	install -D -m 0644 -t $(DESTDIR)$(LIBDIR) $(DTBOS)
+	install -D -m 0755 unix_env/uenv-setup.sh $(DESTDIR)$(LIBDIR)/uenv-setup.sh
+	install -D -m 0755 $(B)/hp5370-setup $(DESTDIR)$(LIBDIR)/hp5370-setup
+	install -D -m 0644 $(B)/hp5370d.service $(DESTDIR)$(UNITDIR)/hp5370d.service
+
+ifeq ($(LEGACY_CAPEMGR),)
+# hook into the running system: overlay, uEnv.txt, enable the service
+setup:
+	$(LIBDIR)/hp5370-setup
+	-systemctl disable lightdm.service 2>/dev/null
+	@echo
+	@echo "hp5370d $(VERSION) installed. If /boot/uEnv.txt was changed above, reboot to load the overlay."
 else
-	cp h.bin hp5370d
-	cp pru/pru_realtime.bin hp5370d_realtime.bin
-	install -D -s -o root -g root hp5370d /usr/local/bin/hp5370d
-	install -D -o root -g root hp5370d_realtime.bin /usr/local/bin/hp5370d_realtime.bin
-	rm -f hp5370d hp5370d_realtime.bin
-#
-	install -o root -g root unix_env/hp5370d /etc/init.d
-	install -o root -g root unix_env/hp5370d.service /etc/systemd/system
-	install -D -o root -g root -m 0644 unix_env/$(CAPE).dts /lib/firmware/$(CAPE).dts
-	install -D -o root -g root -m 0644 unix_env/$(PRU).dts /lib/firmware/$(PRU).dts
-#	install -D -o root -g root -m 0644 unix_env/$(TEST).dts /lib/firmware/$(TEST).dts
-#
-	install -D -o root -g root -m 0644 unix_env/bashrc ~root/.bashrc
-	install -D -o root -g root -m 0644 unix_env/bashrc.local ~root/.bashrc.local
-	install -D -o root -g root -m 0644 unix_env/profile ~root/.profile
-
-# disable display manager (on HDMI port) to improve real-time response and decrease boot time
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEBIAN))
+setup:
+	install -D -m 0755 unix_env/hp5370d /etc/init.d/hp5370d
+	install -D -m 0644 unix_env/hp5370d.service /etc/systemd/system/hp5370d.service
+	install -D -m 0644 unix_env/cape-bone-5370-00A0.dts /lib/firmware/cape-bone-5370-00A0.dts
+	install -D -m 0644 unix_env/cape-bone-5370-P-00A0.dts /lib/firmware/cape-bone-5370-P-00A0.dts
 	systemctl enable hp5370d.service
-#	update-rc.d hp5370d defaults
-#	update-rc.d hp5370d enable
-	update-rc.d lightdm disable
-endif
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(ANGSTROM))
-	systemctl enable hp5370d
-	systemctl disable gdm
-	/usr/lib/connman/test/set-global-timeservers pool.ntp.org
-endif
+	-update-rc.d lightdm disable
 endif
 
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEBIAN))
-enable disable start stop status:
-	systemctl --lines=100 $@ hp5370d.service
-endif
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(DEBIAN_USING_UPDATE_RC))
-enable disable:
-	update-rc.d hp5370d $@
-start stop:
-	/etc/init.d/hp5370d $@
-status:
-	@ls -la /etc/rc?.d/*hp5370d
-endif
-ifeq ($(DEBIAN_ANGSTROM_DEVSYS),$(ANGSTROM))
-enable disable start stop status:
-	systemctl --lines=100 $@ hp5370d
-endif
+install: install-files setup
 
+uninstall:
+	-systemctl disable --now hp5370d.service
+	rm -f $(DESTDIR)$(BINDIR)/hp5370d $(DESTDIR)$(UNITDIR)/hp5370d.service /lib/firmware/$(OVERLAY).dtbo
+	rm -rf $(DESTDIR)$(LIBDIR)
+	@echo "/boot/uEnv.txt was left alone; the original is saved as /boot/uEnv.txt.pre-5370"
+
+# ---- running it ----------------------------------------------------------------------------------
+
+.PHONY: start stop restart status log enable disable
+start stop restart status enable disable:
+	systemctl $@ hp5370d.service
 log:
-	journalctl -b | grep 5370
+	journalctl -b -u hp5370d.service
 
-# client code example of transfering HPIB binary data over a TCP connection
-BCFILES = 5370/hpib_client.c support/misc.c support/net.c
-bc:	$(H) $(BCFILES)
-	cc -O3 -DCLIENT_SIDE $(FLAGS) $(BCFILES) $(LIBS) -o $@
+# ---- hardware emulator (runs hp5370d on a PC with no Beagle or 5370, see emu/README.md) ----------
 
-v ver version:
-	@echo "you are running version" $(VERSION_MAJ)"."$(VERSION_MIN)
+EMU_SRC := emu/emu.c emu/pru.c emu/hp5370.c
+.PHONY: emu emu-check
+emu: $(B)/libemu5370.so
+$(B)/libemu5370.so: $(EMU_SRC) emu/pru.h emu/hp5370.h
+	@mkdir -p $(B)
+	$(CC) -shared -fPIC -O2 -Wall -pthread -o $@ $(EMU_SRC) -lm
 
-DIST = 5370
-REPO_NAME = 5370_proc
+$(B)/check_pru_decode: emu/check_pru_decode.c emu/pru.c emu/pru.h
+	@mkdir -p $(B)
+	$(HOSTCC) -O2 -Iemu -o $@ emu/check_pru_decode.c emu/pru.c
 
-tar:
-	make clean
-	tar cfz ../$(DIST).tgz ../$(DIST)
+emu-check: $(B)/hp5370d $(B)/pru_realtime.bin $(B)/libemu5370.so $(B)/check_pru_decode
+	$(B)/check_pru_decode $(B)/pru_realtime.bin $(B)/pru_realtime.lst
+	EMU_BUILD=$(B) emu/scenarios.sh
 
-scp: tar
-	scp ../$(DIST).tgz root@$(HOST):~root
+# ---- misc ----------------------------------------------------------------------------------------
 
-# selectively transfer files to the target so everything isn't compiled each time
-EXCLUDE = "/obj" "/obj_O3" "*.dSYM" "*.bin" "pas" "pru/pru_realtime.txt" "pru/pru_realtime.lst"
-RSYNC = rsync -av --delete $(addprefix --exclude , $(EXCLUDE)) . root@$(HOST):~root/$(DIST)
-rsync_su:
-rsync_bit:
-	sudo $(RSYNC)
-
+.PHONY: clean distclean version builddir
 clean:
-	-rm -rf $(OBJ_DIR) $(OBJ_DIR_O3) $(BINS) $(wildcard hp5370d*) *.dSYM ../$(DIST).tgz pas $(addprefix pru/pru_realtime.,bin lst txt) web/$(EDATA)
+	rm -rf $(B) emu.sock emu.out emu-root
 
-# used by scgit alias
-copy_to_git:
-	make clean
-	@echo $(GITAPP)
-	rsync -av --delete --exclude .git --exclude .DS_Store . $(GITAPP)/$(REPO_NAME)/firmware/5370
+distclean:
+	rm -rf build emu.sock emu.out emu-root
+
+version:
+	@echo $(VERSION)
+
+builddir:
+	@echo $(B)
+
+help:
+	@echo "targets:"
+	@echo "  all (default)    $(B)/hp5370d, PRU firmware, overlays, service + setup script"
+	@echo "  debug            $(B)/hp5370d-debug (instruction tracing, extra checks)"
+	@echo "  install          install-files + setup (run on the Beagle as root)"
+	@echo "  clean / distclean  remove this target's build dir / all build dirs"
+	@echo "  install-files    files only, honours DESTDIR/PREFIX (for packaging)"
+	@echo "  uninstall        remove what install put in place (uEnv.txt is left alone)"
+	@echo "  start stop restart status enable disable log    control the service"
+	@echo "  emu emu-check    PC hardware emulator and its tests"
+	@echo "  $(B)/hpib-client  example HP-IB-over-TCP client"
+	@echo "variables: CROSS_COMPILE HOSTCC CFLAGS PREFIX BINDIR LIBDIR UNITDIR ROOT_DIR INSTRUMENT DESTDIR"

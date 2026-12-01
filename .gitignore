@@ -1,0 +1,5 @@
+out/
+firmware/5370/build/
+firmware/5370/emu.sock
+firmware/5370/emu.out
+firmware/5370/emu-root/
