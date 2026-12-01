@@ -1,0 +1,58 @@
+#!/bin/sh
+# Hook hp5370d into a BeagleBoard.org Debian system (U-Boot overlay era, kernel 4.x and newer):
+#   - install the pinmux overlay variant that matches the kernel's #pinctrl-cells
+#   - load it (and uio_pruss) from /boot/uEnv.txt
+#   - enable hp5370d.service
+#
+# usage: hp5370-setup [--root DIR] [--cells 1|2] [--no-enable]
+#   --root DIR   operate on a staged/unmounted root filesystem instead of the running system
+#                (DIR/boot/uEnv.txt must exist; --cells is then required)
+#   (HP5370_DT overrides /proc/device-tree, for testing)
+#   --cells N    #pinctrl-cells of the target kernel: 1 = 5.10-ti, 2 = 6.x. Default: read /proc/device-tree
+#
+# Used by "make install", the .deb postinst and the image builder. Safe to run repeatedly.
+set -e
+
+LIBDIR=@LIBDIR@
+UNITDIR=@UNITDIR@
+ROOT=/
+CELLS=
+ENABLE=1
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--root) ROOT=$2; shift 2 ;;
+	--cells) CELLS=$2; shift 2 ;;
+	--no-enable) ENABLE=; shift ;;
+	*) sed -n '2,13p' "$0"; exit 1 ;;
+	esac
+done
+
+if [ -z "$CELLS" ]; then
+	if [ "$ROOT" != / ]; then echo "$0: --cells is required with --root" >&2; exit 1; fi
+	PROP=$(find "${HP5370_DT:-/proc/device-tree}/" -path '*/pinmux@800/#pinctrl-cells' 2>/dev/null | head -1)
+	if [ -z "$PROP" ]; then
+		echo "$0: can't read #pinctrl-cells from /proc/device-tree (not a BeagleBone?)" >&2
+		exit 1
+	fi
+	CELLS=$(od -An -tu1 "$PROP" | awk '{print $4}')
+fi
+case "$CELLS" in 1|2) ;; *) echo "$0: unexpected #pinctrl-cells '$CELLS'" >&2; exit 1 ;; esac
+
+R=${ROOT%/}
+mkdir -p "$R/lib/firmware"
+cp "$R$LIBDIR/BB-HP5370-00A0-cells$CELLS.dtbo" "$R/lib/firmware/BB-HP5370-00A0.dtbo"
+echo "installed /lib/firmware/BB-HP5370-00A0.dtbo (#pinctrl-cells = $CELLS)"
+
+sh "$R$LIBDIR/uenv-setup.sh" "$R/boot/uEnv.txt" /lib/firmware/BB-HP5370-00A0.dtbo
+
+if [ -n "$ENABLE" ]; then
+	if [ "$ROOT" = / ]; then
+		[ -d /run/systemd/system ] && systemctl daemon-reload	# only when systemd is running
+		systemctl enable hp5370d.service
+	else
+		mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
+		ln -sf "$UNITDIR/hp5370d.service" "$R/etc/systemd/system/multi-user.target.wants/hp5370d.service"
+		echo "enabled hp5370d.service"
+	fi
+fi

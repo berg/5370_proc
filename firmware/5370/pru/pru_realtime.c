@@ -62,6 +62,14 @@
 
 #define PRU_NUM 	0
 
+// set by the Makefile: installed location, and where "make" leaves it for running from the source tree
+#ifndef PRU_FIRMWARE
+ #define PRU_FIRMWARE		"/usr/local/lib/hp5370d/pru_realtime.bin"
+#endif
+#ifndef PRU_FIRMWARE_DEV
+ #define PRU_FIRMWARE_DEV	"build/pru_realtime.bin"
+#endif
+
 static void *pruDataMem;
 
 com_t *pru;
@@ -88,14 +96,15 @@ void pru_start()
     tpruss_intc_initdata pruss_intc_initdata = PRUSS_INTC_INITDATA;
 
     prussdrv_init();		
-    if (prussdrv_open(PRU_EVTOUT_0)) panic("prussdrv_open");
+    if (prussdrv_open(PRU_EVTOUT_0))
+        panic("prussdrv_open: no /dev/uio0? need uio_pruss (uboot_overlay_pru=AM335X-PRU-UIO-00A0.dtbo in /boot/uEnv.txt)");
     if (prussdrv_pruintc_init(&pruss_intc_initdata)) panic("prussdrv_pruintc_init");
 
 	if (prussdrv_map_prumem(PRUSS0_PRU0_DATARAM, &pruDataMem)) panic("prussdrv_map_prumem");
     pru = (com_t *) pruDataMem;
     pru2 = (com2_t *) (pruDataMem + PRU_COM_SIZE);
 
-	bin = background_mode? "/usr/local/bin/hp5370d_realtime.bin" : "pru/pru_realtime.bin";
+	bin = background_mode? PRU_FIRMWARE : PRU_FIRMWARE_DEV;
     if (prussdrv_exec_program(PRU_NUM, bin)) panic("prussdrv_exec_program");
     
     u4_t key1 = timer_us();

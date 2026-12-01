@@ -65,7 +65,7 @@ void check_pmux()
 			fail = 1;
 		}
 	}
-	if (fail) panic("check if cape-bone-5370 device tree loaded properly");
+	if (fail) panic("pinmux wrong: check BB-HP5370-00A0.dtbo is loaded via uboot_overlay_addr4 in /boot/uEnv.txt (see README)");
 }
 
 void bus_reset()
@@ -228,6 +228,12 @@ GPIO_IN(2) >> 0
 	//printf("CLKS: pmux 0x%x g0 0x%x spi0 0x%x g1 0x%x g2 0x%x g3 0x%x\n",
 	//	PRCM_PMUX, PRCM_GPIO0, PRCM_SPI0, PRCM_GPIO1, PRCM_GPIO2, PRCM_GPIO3);
 
+	// The bus clock period computed in bus_reset() assumes timer4 runs from CLK_M_OSC.
+	// That's the reset default, but newer kernels own the clock mux, so set it explicitly.
+	if ((PRCM_CLKSEL_TIMER4 & 3) != CLKSEL_CLK_M_OSC) {
+		lprintf("timer4 clksel was %d, setting to CLK_M_OSC\n", PRCM_CLKSEL_TIMER4 & 3);
+		PRCM_CLKSEL_TIMER4 = CLKSEL_CLK_M_OSC;
+	}
 	PRCM_TIMER4 = MODMODE_ENA;
 	//printf("CLKS: t4 0x%x t5 0x%x t6 0x%x t7 0x%x\n",
 	//	PRCM_TIMER4, PRCM_TIMER5, PRCM_TIMER6, PRCM_TIMER7);

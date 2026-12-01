@@ -641,7 +641,7 @@ void writeDev(u2_t addr, u1_t data)
 static u4_t key_epoch, key_threshold;
 
 // mechanism to spread out recall key presses over time
-static bool kdelay(delay)
+static bool kdelay(int delay)
 {
 	static u4_t key_delay, total_delay;
 

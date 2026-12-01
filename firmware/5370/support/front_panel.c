@@ -426,7 +426,7 @@ key_last_t key_last[N_GROUPS];		// note key_last[0] unused
 
 static bool key_need_update = FALSE;
 
-#define	N_DBUF	32
+#define	N_DBUF	64		// ROOT_DIR "/.5370." + N_PROFILE + ".keys" overflowed 32
 static char dbuf[N_DBUF];
 
 void config_file_update()

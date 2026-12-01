@@ -110,6 +110,10 @@ int __prussdrv_memmap_init(void)
     prussdrv.pru0_dataram_base =
         mmap(0, prussdrv.pruss_map_size, PROT_READ | PROT_WRITE,
              MAP_SHARED, prussdrv.mmap_fd, PRUSS_UIO_MAP_OFFSET_PRUSS);
+    if (prussdrv.pru0_dataram_base == MAP_FAILED) {
+        prussdrv.pru0_dataram_base = NULL;
+        return -8;
+    }
     prussdrv.version =
         __pruss_detect_hw_version(prussdrv.pru0_dataram_base);
 
@@ -227,28 +231,38 @@ int __prussdrv_memmap_init(void)
              MAP_SHARED, prussdrv.mmap_fd, PRUSS_UIO_MAP_OFFSET_L3RAM);
 #endif
 
+    // The external RAM map is optional: the 5370 app never uses it, and the map
+    // layout exported by uio_pruss differs between the old 3.8 TI kernels and
+    // current kernels. Only the PRUSS register map (map0) above is required.
+    prussdrv.extram_base = NULL;
+    prussdrv.extram_map_size = 0;
+
     fd = open(PRUSS_UIO_DRV_EXTRAM_BASE, O_RDONLY);
-    if (fd >= 0) {
-        read(fd, hexstring, PRUSS_UIO_PARAM_VAL_LEN);
-        prussdrv.extram_phys_base =
-            strtoul(hexstring, NULL, HEXA_DECIMAL_BASE);
-        close(fd);
-    } else
-        return -6;
+    if (fd < 0)
+        return 0;
+    read(fd, hexstring, PRUSS_UIO_PARAM_VAL_LEN);
+    prussdrv.extram_phys_base = strtoul(hexstring, NULL, HEXA_DECIMAL_BASE);
+    close(fd);
 
     fd = open(PRUSS_UIO_DRV_EXTRAM_SIZE, O_RDONLY);
-    if (fd >= 0) {
-        read(fd, hexstring, PRUSS_UIO_PARAM_VAL_LEN);
-        prussdrv.extram_map_size =
-            strtoul(hexstring, NULL, HEXA_DECIMAL_BASE);
-        close(fd);
-    } else
-        return -7;
+    if (fd < 0)
+        return 0;
+    read(fd, hexstring, PRUSS_UIO_PARAM_VAL_LEN);
+    prussdrv.extram_map_size = strtoul(hexstring, NULL, HEXA_DECIMAL_BASE);
+    close(fd);
 
+    if (prussdrv.extram_phys_base == 0 || prussdrv.extram_map_size == 0) {
+        prussdrv.extram_map_size = 0;
+        return 0;
+    }
 
     prussdrv.extram_base =
         mmap(0, prussdrv.extram_map_size, PROT_READ | PROT_WRITE,
              MAP_SHARED, prussdrv.mmap_fd, PRUSS_UIO_MAP_OFFSET_EXTRAM);
+    if (prussdrv.extram_base == MAP_FAILED) {
+        prussdrv.extram_base = NULL;
+        prussdrv.extram_map_size = 0;
+    }
 
     return 0;
 

@@ -35,6 +35,10 @@
 
 #define MODMODE_ENA	0x2			// power-up module
 
+// CM_DPLL timer4 functional clock mux (TRM CLKSEL_TIMER4_CLK; "timer4_fck" mux at 0x510 in the kernel DT)
+#define PRCM_CLKSEL_TIMER4	prcm[0x510>>2]
+#define CLKSEL_CLK_M_OSC	0x1			// 0 = TCLKIN, 1 = CLK_M_OSC (24 MHz on BBB), 2 = CLK_32KHZ
+
 
 // PMUX: pin mux (remember: Linux doesn't allow write of pmux via mmap -- use device tree (dts) mechanism instead)
 #define	PMUX_SLOW	0x40		// slew rate

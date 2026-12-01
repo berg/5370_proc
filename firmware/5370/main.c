@@ -7,6 +7,7 @@
 #include "chip.h"
 #include "net.h"
 #include "web.h"
+#include "netcfg.h"
 #include "pru_realtime.h"
 
 #include <string.h>
@@ -17,6 +18,34 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+// Get the IPv4 address and netmask of an interface directly from the kernel
+// (this used to run "ifconfig" and parse its output, which changed format in net-tools 2.x).
+static bool get_if_ipv4(const char *ifname, int ip[4], int nm[4])
+{
+	struct ifaddrs *ifa_list, *ifa;
+	bool found = FALSE;
+	int i;
+
+	if (getifaddrs(&ifa_list) < 0) return FALSE;
+	for (ifa = ifa_list; ifa; ifa = ifa->ifa_next) {
+		if (!ifa->ifa_addr || !ifa->ifa_netmask || ifa->ifa_addr->sa_family != AF_INET) continue;
+		if (strcmp(ifa->ifa_name, ifname) != 0) continue;
+		u4_t a = ntohl(((struct sockaddr_in *) ifa->ifa_addr)->sin_addr.s_addr);
+		u4_t m = ntohl(((struct sockaddr_in *) ifa->ifa_netmask)->sin_addr.s_addr);
+		for (i=0; i<4; i++) {
+			ip[i] = (a >> (24 - 8*i)) & 0xff;
+			nm[i] = (m >> (24 - 8*i)) & 0xff;
+		}
+		found = TRUE;
+		break;
+	}
+	freeifaddrs(ifa_list);
+	return found;
+}
 
 #include "printf.h"
 
@@ -74,9 +103,9 @@ int main(int argc, char *argv[])
 	u4_t key;
 	menu_e menu;
 	int addr_mode;
-	int ip[4], nm[4], gw[4], bc[4];
+	int ip[4], nm[4], gw[4];
 	
-	FILE *cfp, *efp;
+	FILE *cfp;
 	char *config_file = ROOT_DIR "/.5370.config";
 
 	cfg_t *cfg = &cfg_buf;
@@ -168,14 +197,6 @@ reset:
 			printf("valid config file %s\n", config_file);
 			config_valid = TRUE;
 
-			if (menu == M_IP) {
-				printf("setting interface address\n");
-				sprintf(lbuf, "ifconfig eth0 %d.%d.%d.%d netmask %d.%d.%d.%d",
-					ip[0], ip[1], ip[2], ip[3], nm[0], nm[1], nm[2], nm[3]);
-				if (menu_action) system(lbuf);
-				sprintf(lbuf, "route add default %d.%d.%d.%d", gw[0], gw[1], gw[2], gw[3]);
-				if (menu_action) system(lbuf);
-			}
 		} else {
 			printf("invalid config file %s\n", config_file);
 			config_valid = FALSE;
@@ -187,26 +208,17 @@ reset:
 		menu = cfg->menu = M_DHCP;		// try DHCP first if not valid config
 	}
 
+	// static address from the config file, or (DHCP) undo a previous static setting
+	if (menu_action) netcfg_apply(menu == M_DHCP, ip, nm, gw);
+
 #define ENET_RETRY 20
 
 	if (menu == M_DHCP) {	// see if interface configured by DHCP
-		gw[3]=gw[2]=gw[1]=gw[0]=0;	// ifconfig doesn't tell us the gateway, only the broadcast which we don't care about
-		
+		gw[3]=gw[2]=gw[1]=gw[0]=0;	// we don't look up the gateway in DHCP mode
+
 		// sometimes the link is slow to come up, so retry a few times
 		for (i=0; i<ENET_RETRY; i++) {
-			if ((efp = popen("ifconfig eth0", "r")) == NULL) sys_panic("ifconfig eth0");
-			char *lp = lbuf;
-		
-			n=0;
-			while (fgets(lp, LBUF, efp)) {
-				if ((n = sscanf(lp, "%*[ ]inet addr:%d.%d.%d.%d Bcast:%d.%d.%d.%d Mask:%d.%d.%d.%d",
-					&ip[0], &ip[1], &ip[2], &ip[3],
-					&bc[0], &bc[1], &bc[2], &bc[3],
-					&nm[0], &nm[1], &nm[2], &nm[3])) == 12)
-					break;
-			}
-			pclose(efp);
-			if (n == 12) break;
+			if (get_if_ipv4("eth0", ip, nm)) break;
 			delay(1000);
 		}
 	} else {
@@ -308,14 +320,14 @@ reset:
 					printf("halting...\n");
 					
 					#ifdef DIST_DEBIAN
-						if (menu_action) system("halt");
+						if (menu_action) { const char *halt[] = { "halt", NULL }; netcfg_run(halt); }
 						exit(0);
 					#endif
 
 					#ifdef DIST_ANGSTROM
 						dsp_7seg_chr(POS(0), ' ');		 // preload address & data
 						send_pru_cmd(PRU_HALT);
-						if (menu_action) system("halt");
+						if (menu_action) { const char *halt[] = { "halt", NULL }; netcfg_run(halt); }
 						exit(0);
 					#endif
 			} else

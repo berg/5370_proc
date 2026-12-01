@@ -1,0 +1,88 @@
+/*
+ * HP 5370 processor replacement board v3 -- pinmux overlay for modern BeagleBone kernels
+ *
+ * Replaces cape-bone-5370-00A0.dts, which needed the 3.8-era bone_capemgr "slots" interface
+ * and the "bone-pinmux-helper" driver. Neither exists in current BeagleBoard.org kernels
+ * (verified absent in 5.10-ti and 6.18-bone images).
+ *
+ * This overlay is applied by U-Boot at boot via /boot/uEnv.txt:
+ *     uboot_overlay_addr4=/lib/firmware/BB-HP5370-00A0.dtbo
+ *
+ * The pins are configured as a "pinctrl hog" of the pinmux controller itself,
+ * so no helper driver is needed. GPIOs, timer4 and the PRU are still accessed
+ * directly by hp5370d through /dev/mem and uio_pruss, as before.
+ *
+ * Must be run through cpp with -DPINCTRL_CELLS=<n> before dtc, where n is the
+ * #pinctrl-cells of the running kernel's pinmux@800 node: 5.10-ti kernels use 1
+ * (entries are <offset value>), 6.x kernels use 2 (entries are <offset conf mux>).
+ * "make overlay" / "make install" detect this from /proc/device-tree.
+ *
+ * Pad values must match the table in arch/sitara/bus.c (check_pmux()):
+ *   0x0f = PULL_DISABLE | MODE7 (gpio out)
+ *   0x37 = RXACTIVE | PULLUP | MODE7 (gpio in / bidirectional)
+ *   0x0a = PULL_DISABLE | MODE2 (timer4 out)
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 as
+ * published by the Free Software Foundation.
+ */
+#if PINCTRL_CELLS == 1
+#define PIN(off, conf, mux)	off ((conf) | (mux))
+#elif PINCTRL_CELLS == 2
+#define PIN(off, conf, mux)	off conf mux
+#else
+#error "define PINCTRL_CELLS as 1 or 2"
+#endif
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/chosen";
+		__overlay__ {
+			overlays {
+				BB-HP5370-00A0 = "5370 v3 board";
+			};
+		};
+	};
+
+	fragment@1 {
+		target = <&am33xx_pinmux>;
+		__overlay__ {
+			/* hog: applied when the pinmux controller probes */
+			pinctrl-names = "default";
+			pinctrl-0 = <&hp5370_pins>;
+
+			hp5370_pins: pinmux_hp5370_pins {
+				/* PIN(pad-offset, conf, mux) */
+				pinctrl-single,pins = <
+					PIN(0x090, 0x08, 2)	/* P8_07 clk  timer4 out */
+					PIN(0x098, 0x30, 7)	/* P8_10 ld7  io */
+					PIN(0x034, 0x30, 7)	/* P8_11 ld6  io */
+					PIN(0x030, 0x30, 7)	/* P8_12 ld5  io */
+					PIN(0x024, 0x30, 7)	/* P8_13 ld4  io */
+					PIN(0x028, 0x30, 7)	/* P8_14 ld3  io */
+					PIN(0x03c, 0x30, 7)	/* P8_15 ld2  io */
+					PIN(0x038, 0x30, 7)	/* P8_16 ld1  io */
+					PIN(0x02c, 0x30, 7)	/* P8_17 ld0  io */
+					PIN(0x08c, 0x08, 7)	/* P8_18 oe   out */
+					PIN(0x020, 0x08, 7)	/* P8_19 dir  out */
+					PIN(0x07c, 0x08, 7)	/* P8_26 lvma out */
+
+					PIN(0x070, 0x08, 7)	/* P9_11 lrst out */
+					PIN(0x04c, 0x30, 7)	/* P9_16 lnmi in */
+					PIN(0x15c, 0x30, 7)	/* P9_17 lirq in */
+					PIN(0x158, 0x08, 7)	/* P9_18 lrw  out */
+					PIN(0x154, 0x08, 7)	/* P9_21 la6  out */
+					PIN(0x150, 0x08, 7)	/* P9_22 la5  out */
+					PIN(0x044, 0x08, 7)	/* P9_23 la4  out */
+					PIN(0x184, 0x08, 7)	/* P9_24 la3  out */
+					PIN(0x180, 0x08, 7)	/* P9_26 la2  out */
+					PIN(0x1a4, 0x08, 7)	/* P9_27 la1  out */
+					PIN(0x198, 0x08, 7)	/* P9_30 la0  out */
+				>;
+			};
+		};
+	};
+};

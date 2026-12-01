@@ -9,18 +9,22 @@ if test ! -f /etc/dogtag; then
 	exit 0
 fi
 
-SLOTS="/sys/devices/platform/bone_capemgr/slots"
-if test ! -f ${SLOTS} ; then
-	echo DEBIAN 7
-	SLOTS=`ls /sys/devices/bone_capemgr.*/slots`
-else
-	echo DEBIAN 8
-	echo But Debian 8 doesn\'t work yet because the loading of the SPI driver in /boot/uEnv.txt
-	echo needs to be commented out. Also, our Debian 7 PRU interface is broken by the ti kernels
-	echo used in Debian 8. So for now downgrade to Debian 7 by installing the canned system image
-	echo that is known to work \(see jks.com/5370, same strategy as the KiwiSDR project\).
-	exit 1
+# Kernels newer than 3.8 have U-Boot apply our pinmux overlay at boot (see unix_env/uenv-setup.sh
+# and "make install"), so there's nothing to load at runtime -- just check that it happened.
+if ! ls /sys/devices/bone_capemgr.*/slots >/dev/null 2>&1 ; then
+	if test ! -e /proc/device-tree/chosen/overlays/BB-HP5370-00A0 ; then
+		echo "BB-HP5370-00A0 overlay not loaded. Run 'make install' (adds it to /boot/uEnv.txt) and reboot."
+		exit 1
+	fi
+	if test ! -e /dev/uio0 ; then
+		modprobe uio_pruss 2>/dev/null
+	fi
+	$*
+	exit $?
 fi
+
+echo DEBIAN 7
+SLOTS=`ls /sys/devices/bone_capemgr.*/slots`
 
 DEVID=cape-bone-${DEV}
 

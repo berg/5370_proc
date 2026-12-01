@@ -1,0 +1,20 @@
+# hp5370d for BeagleBoard.org Debian images that load device tree overlays from U-Boot
+# (anything with a 4.x or newer kernel). Installed as hp5370d.service by "make install" or the .deb package.
+# Older 3.8-kernel images (Angstrom, Debian 7) use hp5370d.service + /etc/init.d/hp5370d instead.
+
+[Unit]
+Description=HP 5370 processor board daemon
+After=network.target systemd-modules-load.service
+
+[Service]
+Type=simple
+# the pinmux overlay must have been applied by U-Boot (see uenv-setup.sh)
+ExecStartPre=/bin/sh -c 'test -e /proc/device-tree/chosen/overlays/BB-HP5370-00A0 || { echo "BB-HP5370-00A0 overlay not loaded: check uboot_overlay_addr4 in /boot/uEnv.txt and reboot"; exit 1; }'
+# PRU access is via uio_pruss (normally auto-loaded from the AM335X-PRU-UIO overlay)
+ExecStartPre=-/usr/sbin/modprobe uio_pruss
+ExecStart=@BINDIR@/hp5370d -bg
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
